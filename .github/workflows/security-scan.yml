@@ -1,9 +1,9 @@
 name: Security Scan
 
-# Runs the vulnerability scanner on every push and pull request.
-# The SARIF report is uploaded to GitHub Code Scanning, so findings
-# appear natively under the "Security" tab of the repository and
-# any pull request introducing new vulnerabilities is flagged.
+# Runs the vulnerability scanner against a fresh OWASP Juice Shop
+# container on every push and pull request, and weekly on a schedule.
+# The SARIF report is uploaded to GitHub Code Scanning so findings
+# appear natively under the "Security" tab of this repository.
 
 on:
   push:
@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   security-scan:
-    name: Scan target application
+    name: Scan OWASP Juice Shop
     runs-on: ubuntu-latest
 
     steps:
@@ -37,29 +37,29 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Build and start target application
+      - name: Pull and start OWASP Juice Shop
         run: |
-          docker build -t webapp:latest .
-          docker run -d --name webapp-container -p 5050:5050 webapp:latest
+          docker pull bkimminich/juice-shop:latest
+          docker run -d --name juice-shop -p 3000:3000 bkimminich/juice-shop:latest
 
-      - name: Wait for application to be ready
+      - name: Wait for Juice Shop to be ready
         run: |
-          for i in {1..30}; do
-            if curl -fsS http://127.0.0.1:5050 > /dev/null; then
-              echo "Application is ready."
+          for i in {1..60}; do
+            if curl -fsS http://127.0.0.1:3000 > /dev/null; then
+              echo "Juice Shop is ready."
               exit 0
             fi
-            echo "Waiting for application... ($i/30)"
+            echo "Waiting for Juice Shop... ($i/60)"
             sleep 2
           done
-          echo "Application failed to start in time." >&2
-          docker logs webapp-container
+          echo "Juice Shop failed to start in time." >&2
+          docker logs juice-shop
           exit 1
 
       - name: Run vulnerability scanner
         run: |
           python vuln_scanner.py \
-            --target http://127.0.0.1:5050 \
+            --target http://127.0.0.1:3000 \
             --output report.json \
             --sarif report.sarif
 
@@ -68,9 +68,9 @@ jobs:
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: report.sarif
-          category: vuln-scanner
+          category: juice-shop-scanner
 
-      - name: Upload JSON report as artifact
+      - name: Upload reports as artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -80,15 +80,6 @@ jobs:
             report.sarif
           retention-days: 30
 
-      - name: Analyze application logs
-        if: always()
-        run: |
-          docker cp webapp-container:/app/access.log ./access.log || true
-          if [ -f access.log ]; then
-            chmod +x ./analyze_logs.sh
-            ./analyze_logs.sh access.log || true
-          fi
-
       - name: Tear down container
         if: always()
-        run: docker rm -f webapp-container || true
+        run: docker rm -f juice-shop || true

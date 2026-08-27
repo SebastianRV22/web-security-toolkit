@@ -1,18 +1,18 @@
 #!/bin/bash
 #
-# deploy.sh - Automated Docker deployment for containerised web applications
+# deploy.sh - Automated deployment of OWASP Juice Shop in Docker
 #
-# Fully automates the container lifecycle: build, run, health-check,
-# rollback, and teardown. Suitable as a local dev tool or the final
-# stage of a CI/CD pipeline. Requires Docker and a Dockerfile in the
-# current directory.
+# Pulls the official OWASP Juice Shop image from Docker Hub and manages
+# its lifecycle (build/start/stop/reset/status/logs) with error handling
+# and health checks. Suitable as a local dev tool or the final stage of
+# a CI/CD security pipeline.
 #
 # Author: Sebastián Rivera Valencia
 #
 # Usage:
-#   ./deploy.sh up       - Build and start the container
+#   ./deploy.sh up       - Pull the image and start the container
 #   ./deploy.sh down     - Stop and remove the container
-#   ./deploy.sh reset    - Tear down everything and rebuild fresh
+#   ./deploy.sh reset    - Tear down and redeploy from scratch
 #   ./deploy.sh status   - Show current container state
 #   ./deploy.sh logs     - Tail the application logs
 #
@@ -20,10 +20,10 @@
 # ----------------------------------------
 # CONFIGURATION
 # ----------------------------------------
-IMAGE_NAME="webapp:latest"
-CONTAINER_NAME="webapp-container"
-HOST_PORT=5050
-CONTAINER_PORT=5050
+IMAGE_NAME="bkimminich/juice-shop:latest"
+CONTAINER_NAME="juice-shop"
+HOST_PORT=3000
+CONTAINER_PORT=3000
 
 # ANSI colour codes
 RED='\033[0;31m'
@@ -46,22 +46,13 @@ check_docker() {
     fi
 }
 
-check_port() {
-    if netstat -ano 2>/dev/null | grep -q ":${HOST_PORT}.*LISTENING"; then
-        echo -e "${YELLOW}[!] Port ${HOST_PORT} appears to be in use by another process${NC}"
-        echo -e "${YELLOW}    Run './deploy.sh down' or stop the conflicting service${NC}"
-        return 1
-    fi
-    return 0
-}
-
 # ----------------------------------------
 # ACTIONS
 # ----------------------------------------
 action_up() {
-    echo -e "${CYAN}[+] Building Docker image: ${IMAGE_NAME}${NC}"
-    if ! docker build -t "${IMAGE_NAME}" . ; then
-        echo -e "${RED}[-] Build failed. Aborting deployment.${NC}"
+    echo -e "${CYAN}[+] Pulling image: ${IMAGE_NAME}${NC}"
+    if ! docker pull "${IMAGE_NAME}" ; then
+        echo -e "${RED}[-] Image pull failed. Aborting deployment.${NC}"
         exit 1
     fi
 
@@ -82,15 +73,17 @@ action_up() {
     fi
 
     echo -e "${CYAN}[+] Waiting for application to become ready...${NC}"
-    sleep 3
+    for i in $(seq 1 30); do
+        if curl -fsS "http://127.0.0.1:${HOST_PORT}" > /dev/null 2>&1; then
+            echo -e "${GREEN}[+] Application is healthy and reachable${NC}"
+            echo -e "${GREEN}[+] Open http://127.0.0.1:${HOST_PORT} in your browser${NC}"
+            return 0
+        fi
+        sleep 2
+    done
 
-    if curl -fsS "http://127.0.0.1:${HOST_PORT}" > /dev/null 2>&1; then
-        echo -e "${GREEN}[+] Application is healthy and reachable${NC}"
-        echo -e "${GREEN}[+] Open http://127.0.0.1:${HOST_PORT} in your browser${NC}"
-    else
-        echo -e "${YELLOW}[!] Container is running but health check failed${NC}"
-        echo -e "${YELLOW}    Check './deploy.sh logs' for details${NC}"
-    fi
+    echo -e "${YELLOW}[!] Health check timed out after 60s${NC}"
+    echo -e "${YELLOW}    Check './deploy.sh logs' for details${NC}"
 }
 
 action_down() {
