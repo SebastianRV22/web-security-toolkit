@@ -1,0 +1,94 @@
+name: Security Scan
+
+# Runs the vulnerability scanner on every push and pull request.
+# The SARIF report is uploaded to GitHub Code Scanning, so findings
+# appear natively under the "Security" tab of the repository and
+# any pull request introducing new vulnerabilities is flagged.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:  # Allow manual runs from the Actions tab
+  schedule:
+    - cron: '0 3 * * 1'  # Weekly scan every Monday at 03:00 UTC
+
+permissions:
+  contents: read
+  security-events: write  # Required to upload SARIF to Code Scanning
+
+jobs:
+  security-scan:
+    name: Scan target application
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install scanner dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Build and start target application
+        run: |
+          docker build -t webapp:latest .
+          docker run -d --name webapp-container -p 5050:5050 webapp:latest
+
+      - name: Wait for application to be ready
+        run: |
+          for i in {1..30}; do
+            if curl -fsS http://127.0.0.1:5050 > /dev/null; then
+              echo "Application is ready."
+              exit 0
+            fi
+            echo "Waiting for application... ($i/30)"
+            sleep 2
+          done
+          echo "Application failed to start in time." >&2
+          docker logs webapp-container
+          exit 1
+
+      - name: Run vulnerability scanner
+        run: |
+          python vuln_scanner.py \
+            --target http://127.0.0.1:5050 \
+            --output report.json \
+            --sarif report.sarif
+
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: report.sarif
+          category: vuln-scanner
+
+      - name: Upload JSON report as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scan-reports
+          path: |
+            report.json
+            report.sarif
+          retention-days: 30
+
+      - name: Analyze application logs
+        if: always()
+        run: |
+          docker cp webapp-container:/app/access.log ./access.log || true
+          if [ -f access.log ]; then
+            chmod +x ./analyze_logs.sh
+            ./analyze_logs.sh access.log || true
+          fi
+
+      - name: Tear down container
+        if: always()
+        run: docker rm -f webapp-container || true
